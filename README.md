@@ -1,0 +1,148 @@
+# Packstation ClamAV scanner
+
+[![Test](https://github.com/packstation/scanner-clamav/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/packstation/scanner-clamav/actions/workflows/test.yml?query=branch%3Amain)
+[![License](https://img.shields.io/github/license/packstation/scanner-clamav)](LICENSE)
+
+Scans files for [Packstation](https://github.com/packstation/packstation) with [ClamAV](https://www.clamav.net). A Packstation worker sends files to this service over HTTP, and the service scans them with `clamd`.
+
+```text
+Packstation  <-- mTLS --  worker  -- HTTP -->  scanner-clamav  -- Unix socket -->  clamd
+                                               \______ one container ______________/
+```
+
+The service implements [api/scanner.yaml](api/scanner.yaml), the API for all scanners of Packstation. To connect a different scanner, start with [scanner-base](https://github.com/packstation/scanner-base).
+
+It also contains what ClamAV needs so that `CLEAN` means that the whole file was scanned:
+
+- **Settings** that report encrypted content and files above the limits of ClamAV.
+- **Rules** for [archives that ClamAV can't open](FORMATS.md). Without them, ClamAV reports these files as clean.
+- **A test** after each start, after each update of the signatures and after a failed scan. If ClamAV fails the test, the service returns `503` and the worker sends no files.
+
+## Run it
+
+The image of this repository doesn't contain ClamAV. It copies the service to a volume, and the official ClamAV image runs it from there. You can use an own ClamAV image, but only the one in [clamav/Containerfile](clamav/Containerfile) is tested.
+
+There is no released image yet. These steps build it and start it for a test on your computer. You need Podman and 6 GB of free memory. For Docker, replace `podman` with `docker`.
+
+1. **Build the image and copy the service to a volume:**
+
+    ```bash
+    podman build -t scanner-clamav -f Containerfile .
+    podman run --rm -v scanner:/scanner scanner-clamav
+    ```
+
+2. **Start the updates of the signatures:**
+
+    ```bash
+    CLAMAV=$(test/image.sh)
+    podman run -d --name signatures --user clamav -v scanner:/scanner:ro -v signatures:/var/lib/clamav \
+      --entrypoint sh "$CLAMAV" /scanner/current/signatures.sh
+    ```
+
+3. **Start ClamAV with the service:**
+
+    ```bash
+    podman run -d --name clamav --user clamav --memory 6g --read-only --cap-drop all \
+      -e TMPDIR=/var/log/clamav -v scanner:/scanner:ro -v signatures:/var/lib/clamav:ro -v scanning:/var/log/clamav \
+      -p 127.0.0.1:8000:8000 --entrypoint sh "$CLAMAV" /scanner/current/clamav.sh
+    ```
+
+4. **Check it.** The first request takes up to a few minutes, because ClamAV loads its signatures and the service tests it:
+
+    ```bash
+    curl -fsS --retry 60 --retry-delay 5 --retry-all-errors http://127.0.0.1:8000/v1/version
+    ```
+
+    You should see the version of ClamAV and of its signatures.
+
+> [!WARNING]
+> The service has no password and no TLS. In production, run it in a private network that only the worker can reach. ClamAV itself needs no internet access, only the updates do.
+
+To update the service, build the new image, repeat step 1 and restart both containers. A running container keeps its old version until then.
+
+## Settings
+
+Environment variables of the ClamAV container:
+
+| Variable | Default | Description |
+|---|---|---|
+| `PARALLEL` | `1` | Number of files to scan at the same time. Use the same value as `worker.parallel` of the worker. |
+| `MAX_SCAN_TIME` | `1200000` | Time limit for a scan in milliseconds. If you increase it, keep `jobs.maxScanTime` of Packstation more than twice as long. |
+| `TMPDIR` | `/tmp` | Directory for unpacked files. Set it to the volume `/var/log/clamav`, as in the example. |
+| `PORT` | `8000` | Port of the service |
+
+Environment variables of the container with the updates:
+
+| Variable | Default | Description |
+|---|---|---|
+| `CLAMAV_MIRROR` | `database.clamav.net` | Address of a mirror, for example `https://mirror.example.com` |
+| `HTTPS_PROXY`, `HTTP_PROXY` | None | Address of a proxy |
+| `HTTPS_PROXY_FILE` | None | File with the address of the proxy, if it contains a password |
+
+If the mirror or the proxy uses a private CA, mount its certificate in `/etc/packstation/ca`.
+
+ClamAV needs this much memory and disk space:
+
+- **Memory:** 2 GB, and 4 GB for each file that is scanned at the same time. The size after unpacking counts. With less, a small archive can stop ClamAV.
+- **Disk:** 6 GB in `TMPDIR` for each file that is scanned at the same time. Use a disk, not a `tmpfs`.
+
+## Run it without containers
+
+1. **Install the files.** They are in `/opt/scanner-clamav/current` after that:
+
+    ```bash
+    CGO_ENABLED=0 go build -o scanner-clamav .
+    sudo ./scanner-clamav install /opt/scanner-clamav
+    ```
+
+2. **Set up ClamAV** with the settings in `clamd.conf`. Copy `packstation.ldb` and `packstation.yar` to the directory with the signatures. Set `TZ=UTC` in the environment of `clamd`, and empty its temporary directory before each start.
+
+3. **Start the service** with the address of `clamd`:
+
+    ```bash
+    CLAMD_ADDRESS=unix:///run/clamav/clamd.sock /opt/scanner-clamav/current/scanner-clamav serve
+    ```
+
+    `tcp://127.0.0.1:3310` works too. If you add a command, as in `serve clamd --config-file=/etc/clamav/clamd.conf`, the service starts `clamd` with it.
+
+## Results
+
+| ClamAV | Result |
+|---|---|
+| Nothing found | `CLEAN` |
+| A virus or other malware | `MALICIOUS` |
+| Something that only looks dangerous, for example a link that hides its real address | `SUSPICIOUS` |
+| Encrypted content, more than 2 GB after unpacking, or an archive that ClamAV can't open | `UNKNOWN`, with the part that was not scanned |
+
+See [Formats](FORMATS.md) for the archives that ClamAV can't open, and for files that are `CLEAN` or `UNKNOWN` although you may not expect it.
+
+Without a result, the service returns an error:
+
+| Status | Reason |
+|---|---|
+| `503` | ClamAV is loading its signatures or failed its test. The response contains the reason. |
+| `504` | The scan took longer than `MAX_SCAN_TIME`. |
+| `500` | ClamAV reported an error for this file. |
+| Closed connection | ClamAV stopped during the scan. The container then ends, so that it can start again. |
+
+## Tests
+
+You need Go, Podman and Python 3.11 or newer. The scripts use up to 2 GB of memory each.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r test/requirements.txt
+
+go test ./...
+test/formats.sh                                   # all kinds of archives, with a real ClamAV
+test/signatures.sh                                # updates in a closed network, through a mirror and a proxy
+PYTHON=.venv/bin/python test/container.sh         # start, crash, update and stop
+```
+
+`test/container.sh` also runs with `ENGINE=docker`.
+
+`api/scanner.yaml` is a copy from the Packstation repository, and `api/ref` contains the commit. Don't edit it here. To update it, run `api/update.sh COMMIT`.
+
+## License
+
+Apache 2.0, see [LICENSE](LICENSE). ClamAV is a separate program with its own license (GPL 2.0), and is not part of the image of this repository.

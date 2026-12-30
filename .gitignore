@@ -1,0 +1,6 @@
+__pycache__/
+*.env
+*.key
+*.pem
+/scanner-clamav
+/.venv/

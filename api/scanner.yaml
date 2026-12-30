@@ -1,0 +1,111 @@
+openapi: 3.1.0
+info:
+  title: Packstation scanner
+  version: 0.0.0-dev # the files of a release have its version, see docs/api.md
+  license: {name: Apache License 2.0, identifier: Apache-2.0}
+  description: |
+    Implement these two requests to scan files with your own scanner. `packstation worker` sends them, your service responds. See `docs/custom-scanners.md`.
+
+    The service needs no TLS, no certificate and no password. Run it in a private network that only the worker can reach.
+
+    **Growth.** A scanner that follows `v1` keeps working with later versions of Packstation. `v1` only gets optional fields and new values, for example other types of findings. The worker rejects a response with a field or a value that it doesn't know, so update the worker before you use a new one. An incompatible change becomes `v2`, and workers support both for at least one minor version.
+
+    **`null`** in an optional field is the same as leaving it out.
+servers:
+  - url: http://scanner:8000
+paths:
+  /v1/version:
+    get:
+      operationId: getVersion
+      summary: Get the version of the scanner
+      description: |
+        The worker calls this before each scan, and every few seconds while there is nothing to scan. Respond from memory. If the worker scans several files at the same time, it also calls this during a scan.
+
+        When `engine_version` or `signature_version` changes, the worker tests the scanner again before the next file. So change them only when the engine or the signatures change.
+      responses:
+        "200":
+          description: The scanner is ready
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Version"}
+        "503": {$ref: "#/components/responses/NotReady"}
+        default: {$ref: "#/components/responses/Failed"}
+  /v1/scan:
+    post:
+      operationId: scan
+      summary: Scan a file
+      description: |
+        The body is the file, and `Content-Length` is its size. Its name and its uploader are not sent. A file can have several GB, so read the body in parts. It can also be empty: this is a normal file, with `bytes: 0` in the result.
+
+        Read the whole body before you respond, also if you already know the result. Otherwise, the worker usually sees a lost connection and not your response.
+
+        If the worker closes the connection, stop the scan: the time for it is over, or the upload was canceled.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        "200":
+          description: The result
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Result"}
+              examples:
+                clean: {value: {verdict: CLEAN, bytes: 48213}}
+                malware: {value: {verdict: MALICIOUS, bytes: 48213, findings: [{type: malware, name: Example.Trojan}]}}
+                encrypted: {value: {verdict: UNKNOWN, bytes: 48213, coverage_gaps: [Encrypted content]}}
+        "503": {$ref: "#/components/responses/NotReady"}
+        "504": {$ref: "#/components/responses/TimeLimit"}
+        default: {$ref: "#/components/responses/Failed"}
+components:
+  responses:
+    NotReady:
+      description: The scanner is loading or busy. The worker tries the file again later. The first ten times don't count as failed attempts.
+    TimeLimit:
+      description: The scan reached a time limit of the scanner. This is a failed attempt, but other files don't have to wait because of it. Before it counts, the worker can test the scanner again.
+    Failed:
+      description: The request failed. For a scan, this is a failed attempt, and the worker pauses before the next file. The worker writes the start of the body to its log. Redirects are not followed.
+  schemas:
+    Version:
+      type: object
+      required: [engine_version]
+      additionalProperties: false
+      properties:
+        engine_version: {type: string, minLength: 1, maxLength: 100, examples: ["4.2"]}
+        signature_version: {type: string, maxLength: 100, description: Version of the signatures or rules}
+        signature_time: {type: string, format: date-time, description: "When the signatures or rules were made. Without it, the scanner only gets files if `scanners.maxSignatureAge` in the policy is `ignore`."}
+    Result:
+      type: object
+      required: [verdict, bytes]
+      additionalProperties: false
+      properties:
+        verdict:
+          type: string
+          enum: [CLEAN, MALICIOUS, SUSPICIOUS, UNKNOWN]
+          description: |
+            The verdict is only about malware.
+
+            - `CLEAN`: the scanner looked at all of the file and found nothing. Not allowed together with a `malware` finding or with `coverage_gaps`.
+            - `MALICIOUS`: malware. The file is rejected, and this is final. If the same content is uploaded again and a scan calls it clean, no rule releases it: a person decides. Needs a `malware` finding, and may have coverage gaps.
+            - `SUSPICIOUS`: the scanner isn't sure. The policy decides. Needs a `malware` finding, and may have coverage gaps: then the file also counts as `UNKNOWN`, and the stricter setting of the policy applies.
+            - `UNKNOWN`: the scanner did not look at all of the file, for example because it is encrypted. Needs a coverage gap. Not allowed together with a `malware` finding: such a file is `SUSPICIOUS` or `MALICIOUS` with a coverage gap.
+        bytes: {type: integer, format: int64, minimum: 0, description: "How many bytes of the file you passed to the scan engine. Count them, and don't copy `Content-Length`. If the engine has a size limit, respond with `UNKNOWN` and a coverage gap for larger files. Less than `Content-Length` is only allowed with `MALICIOUS` or a coverage gap, and more is never allowed."}
+        findings:
+          type: array
+          description: What the scanner found. The worker keeps the first 100.
+          items: {$ref: "#/components/schemas/Finding"}
+        coverage_gaps:
+          type: array
+          description: What the scanner did not look at, in words that a releaser understands. The worker keeps the first 100, with 200 characters each.
+          items: {type: string, minLength: 1}
+    Finding:
+      type: object
+      required: [type, name]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum: [malware]
+          description: What the finding is about
+        name: {type: string, minLength: 1, description: "The name that the scanner gives to it. The worker keeps the first 200 characters.", examples: [Example.Trojan]}
