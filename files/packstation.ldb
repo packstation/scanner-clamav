@@ -16,4 +16,4 @@ Heuristics.Packstation.NotScanned.Zip-Method;Engine:81-255,Target:0;0;504b0304??
 Heuristics.Packstation.NotScanned.Zip64;Engine:81-255,Target:0;0;504b0304{14}ffffffff
 Heuristics.Packstation.NotScanned.Zip-Behind-Data;Engine:81-255,Target:0;(0=0)&(1=0)&(2=0)&(3=0)&(4=0)&(5=0)&(6=0)&7;0:504b0304;257:7573746172;32769:4344303031;0:d0cf11e0a1b11ae1;0:4d534346;0:3037303730;0:526172211a07;504b0304????(08|0a|0c|0e)??????????????????00000000
 Heuristics.Packstation.NotScanned.Filesystem;Engine:81-255,Target:0;0|1|2|3|4|5|6;0:68737173;1080:53ef(00|01|02|04|05)00(01|02|03)00;54:464154(31|32);82:4641543332;3:4e54465320202020;0:58465342;65600:5f42485266535f4d
-Heuristics.Packstation.NotScanned.Virtual-Disk;Engine:81-255,Target:0;0|1|2|3|4;0:514649fb;0:4b444d56;0:7668647866696c65;0:636f6e6563746978;64:7f10dabe
+Heuristics.Packstation.NotScanned.Virtual-Disk;Engine:81-255,Target:0;0|1|2|3|4|5|6|7|8;0:514649fb;0:4b444d56;0:7668647866696c65;0:636f6e6563746978;64:7f10dabe;636f6e6563746978000000??00010000;512:4546492050415254;4096:4546492050415254;4546492050415254000001005c000000

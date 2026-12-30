@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -696,7 +697,19 @@ func archives(t *testing.T, e overHTTP) {
 	empty := header("0", ustar, digits(0))
 	otherSize := map[int]byte{18: 1, 22: 1}
 	const bzip2 = "BZh91AY&SY"
+	disk := gptDisk(512, random(4096))
+	backupOnly := disk[:512] + at(33*512, "") + disk[34*512:]
+	virusDisk := gptDisk(512, virusFile)
 	for name, content := range map[string]string{
+		"exactly: VHD of fixed size": fixedVHD(random(64 << 10)), "VHD of fixed size, a few bytes behind it": fixedVHD(random(64 << 10)), "exactly: VHD of fixed size, empty": fixedVHD(at(64<<10, "")),
+		"exactly: VHD of fixed size with a GPT": fixedVHD(disk), "VHD of fixed size with a GPT, a few bytes behind it": fixedVHD(disk), "exactly: VHD of fixed size with a GPT, only the backup": fixedVHD(backupOnly),
+		"exactly: GPT disk": disk, "GPT disk, a few bytes behind it": disk, "exactly: GPT disk, only the backup": backupOnly, "GPT disk, only the backup, a few bytes behind it": backupOnly,
+		"exactly: GPT disk with sectors of 4096 bytes": gptDisk(4096, random(4096)), "exactly: GPT disk behind 1 kB of other data": random(1000) + disk,
+		// The header can be longer than 92 bytes.
+		"exactly: GPT disk with a longer header":                           strings.ReplaceAll(disk, "EFI PART\x00\x00\x01\x00\x5c", "EFI PART\x00\x00\x01\x00\x60"),
+		"exactly: GPT disk with a longer header and sectors of 4096 bytes": strings.ReplaceAll(gptDisk(4096, random(4096)), "EFI PART\x00\x00\x01\x00\x5c", "EFI PART\x00\x00\x01\x00\x60"),
+		// It could hide a disk, so an ISO image is no exception.
+		"exactly: GPT disk that is an ISO image too": disk[:34*512] + isoImage("a text")[34*512:] + disk[34*512:],
 		"7z": "7z\xbc\xaf\x27\x1c", "7z in a program": random(3000) + "7z\xbc\xaf\x27\x1c",
 		"ARJ": "\x60\xea\x28\x00\x1e\x0b\x01\x00\x10\x00\x02", "ARJ in a program": random(3000) + "\x60\xea\x28\x00\x1e\x0b\x01\x00\x10\x00\x02",
 		"ACE": random(7) + "**ACE**", "deb": "!<arch>\ndebian-binary", "RPM": "\xed\xab\xee\xdb\x03\x00",
@@ -752,6 +765,16 @@ func archives(t *testing.T, e overHTTP) {
 			}
 		}
 	}
+	for name, file := range map[string]string{
+		"VHD of fixed size": fixedVHD(virusDisk), "GPT disk, a few bytes behind it": virusDisk + random(200), "GPT disk, only the backup": virusDisk[:512] + at(33*512, "") + virusDisk[34*512:] + random(200),
+	} {
+		if r, err := e.Scan(t.Context(), strings.NewReader(file), 0); err != nil || r.Verdict == scanner.Clean || r.Verdict == "" {
+			t.Errorf("a virus in a %s: %+v, %v", name, r, err)
+		}
+	}
+	if r, err := e.Scan(t.Context(), strings.NewReader(isoImage(virusFile)), 0); err != nil || r.Verdict != scanner.Malicious {
+		t.Errorf("a virus in an ISO image: %+v, %v", r, err) // ClamAV opens it, so a normal one can be clean
+	}
 	document := streamed("a.xml", "b.xml")
 	// The number is where a tar file has its checksum. That would be 53244 in octal, so only the last 8 bits are right.
 	numbers := strings.Repeat("7 ", 74) + "244     " + strings.Repeat("7 ", 1000)
@@ -775,6 +798,8 @@ func archives(t *testing.T, e overHTTP) {
 		"tar with a record": record(ustar, "path=some/file") + header("0", ustar, digits(304)) + packed + end, "tar with a directory": header("5", ustar, digits(0)) + header("0", ustar, digits(304)) + packed + end, "tar of GNU": header("L", "ustar  \x00", digits(5)) + block("name") + header("0", "ustar  \x00", digits(304)) + packed + end,
 		"tar with spaces before the size": header("0", ustar, "        460 ") + packed + end, "tar with an empty file": header("0", ustar, digits(0)) + header("0", ustar, digits(0)) + end,
 		"tar with text behind the checksum": checksum("%05o\x00zz", header("0", ustar, digits(304))) + packed + end, "zero bytes": at(2048, ""), "numbers": strings.Repeat("1234567 ", 1000), "numbers with the last bits of a checksum": numbers, "a short file with numbers": strings.Repeat("7 ", 120), "one byte too short for a tar": strings.Repeat("7 ", 256)[:511], "one block of numbers": strings.Repeat("7 ", 256), "one byte more than a block": strings.Repeat("7 ", 256) + "7", "a few bytes": "\x01\x00\x00\x10\x00\x01", "old tar with a wrong checksum": header("0", "", digits(5))[:511] + "x" + block("hello") + end,
+		"ISO image": isoImage("a text"), "ISO image in a zip": read(t, zipped(t, false, strings.NewReader(isoImage("a text")))), "ISO image in a tar": tarred("a.iso", isoImage("a text")),
+		"program that knows disk images": "\x7fELF" + random(100) + "EFI PART\x00conectix\x00" + random(100), "text about disk images": strings.Repeat("The mark is EFI PART or conectix.\n", 200),
 		"only one word": strings.Repeat("ustar", 1000000), "tar with these words": tarred("a", strings.Repeat("ustar size=1 GNU.sparse.major=1 ", 1000)), "log file": strings.Repeat("GET /index.html 200 size=1234 ustar\n", 10000),
 		"text with a bracket in front": "]" + strings.Repeat(" some text,\n", 100), "Kotlin file": kotlin + random(100), "cache of Gradle": "\x44\x00\x00\x18\x10\xff\xff\xff\xff\xff\xff\xff\xff" + at(8, "\x04") + random(100),
 		"numbers with a bracket in front": "]\x00\x01\x00\x00\x10\x27\x00\x00\x00\x00\x00\x00\x00" + strings.Repeat("\xfe", 100), "a number and zero bytes": "\x00\x00\x00\x01" + at(100, ""),
@@ -826,6 +851,86 @@ func archives(t *testing.T, e overHTTP) {
 	if r, err := e.Scan(t.Context(), &both, 0); err != nil || r.Verdict != scanner.Malicious {
 		t.Errorf("a virus next to a gap: %+v, %v", r, err)
 	}
+}
+
+// gptDisk returns a disk with a GUID partition table, its backup at the end and one partition.
+func gptDisk(sector int, content string) string {
+	entries := 128 * 128 / sector // sectors for the list of partitions
+	first := 2 + entries
+	last := first + (len(content)+sector-1)/sector - 1
+	disk := make([]byte, (last+1+entries+1)*sector)
+	end := len(disk)/sector - 1
+	disk[450], disk[454], disk[510], disk[511] = 0xee, 1, 0x55, 0xaa // for programs that do not know the table
+	le := binary.LittleEndian
+	le.PutUint32(disk[458:], uint32(end)) //nolint:gosec // small
+	copy(disk[first*sector:], content)
+	list := make([]byte, 128*128)
+	copy(list, "\xa2\xa0\xd0\xeb\xe5\xb9\x33\x44\x87\xc0\x68\xb6\xb7\x26\x99\xc7"+"a partition here") // the type for data, and an ID
+	le.PutUint64(list[32:], uint64(first))                                                            //nolint:gosec // small
+	le.PutUint64(list[40:], uint64(last))                                                             //nolint:gosec // small
+	for _, place := range []struct{ header, other, list int }{{1, end, 2}, {end, 1, last + 1}} {
+		h := disk[place.header*sector:][:92]
+		copy(h, "EFI PART\x00\x00\x01\x00\x5c")
+		for i, n := range map[int]int{24: place.header, 32: place.other, 40: first, 48: last, 72: place.list} {
+			le.PutUint64(h[i:], uint64(n)) //nolint:gosec // small
+		}
+		copy(h[56:], "the disk of test")
+		le.PutUint32(h[80:], 128)
+		le.PutUint32(h[84:], 128)
+		le.PutUint32(h[88:], crc32.ChecksumIEEE(list))
+		le.PutUint32(h[16:], crc32.ChecksumIEEE(h))
+		copy(disk[place.list*sector:], list)
+	}
+	return string(disk)
+}
+
+// fixedVHD returns a virtual disk of fixed size: the disk, and a footer.
+func fixedVHD(disk string) string {
+	f := make([]byte, 512)
+	copy(f, "conectix\x00\x00\x00\x02\x00\x01\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff")
+	copy(f[28:], "test\x00\x01\x00\x00Wi2k")
+	be := binary.BigEndian
+	be.PutUint64(f[40:], uint64(len(disk)))
+	be.PutUint64(f[48:], uint64(len(disk)))
+	be.PutUint32(f[60:], 2) // of fixed size
+	copy(f[68:], "the disk of test")
+	var sum uint32
+	for _, c := range f {
+		sum += uint32(c)
+	}
+	be.PutUint32(f[64:], ^sum)
+	return disk + string(f)
+}
+
+// isoImage returns an ISO 9660 image with one file.
+func isoImage(content string) string {
+	const sector = 2048
+	both := func(b []byte, n int) { // a number of 32 bits in both byte orders
+		binary.LittleEndian.PutUint32(b, uint32(n))  //nolint:gosec // small
+		binary.BigEndian.PutUint32(b[4:], uint32(n)) //nolint:gosec // small
+	}
+	entry := func(name string, flags byte, at, size int) []byte {
+		b := make([]byte, (33+len(name)+1)&^1)
+		b[0], b[25], b[28], b[31], b[32] = byte(len(b)), flags, 1, 1, byte(len(name)) //nolint:gosec // small
+		both(b[2:], at)
+		both(b[10:], size)
+		copy(b[18:], "\x7e\x0c\x1e\x0c")
+		copy(b[33:], name)
+		return b
+	}
+	iso := make([]byte, 20*sector+(len(content)+sector-1)/sector*sector)
+	volume := iso[16*sector:]
+	copy(volume, "\x01CD001\x01")
+	copy(volume[8:], strings.Repeat(" ", 64))
+	both(volume[80:], len(iso)/sector)
+	volume[120], volume[123], volume[124], volume[127] = 1, 1, 1, 1
+	volume[129], volume[130] = sector>>8, sector>>8
+	copy(volume[156:], entry("\x00", 2, 18, sector))
+	volume[881] = 1
+	copy(iso[17*sector:], "\xffCD001\x01")
+	copy(iso[18*sector:], slices.Concat(entry("\x00", 2, 18, sector), entry("\x01", 2, 18, sector), entry("A.TXT;1", 0, 20, len(content))))
+	copy(iso[20*sector:], content)
+	return string(iso)
 }
 
 func read(t *testing.T, r io.Reader) string {
