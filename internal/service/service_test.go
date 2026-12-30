@@ -413,3 +413,67 @@ func TestAReloadDuringATest(t *testing.T) {
 		}
 	}
 }
+
+// A test sees only the last signatures. The scan can have used the ones before, also if another request has tested the last ones.
+func TestTwoReloadsDuringAScan(t *testing.T) {
+	for _, c := range []struct {
+		reloads      int64
+		testedBefore bool
+		want         int
+	}{{1, false, 200}, {1, true, 200}, {2, false, 503}, {2, true, 503}} {
+		f := &fake{reloads: &atomic.Int64{}}
+		url := serve(t, f)
+		version(t, url)
+		f.set(func() {
+			f.scan = func(_ context.Context, file io.Reader) (scanner.Result, error) {
+				n, err := io.Copy(io.Discard, file)
+				f.reloads.Add(c.reloads)
+				if c.testedBefore {
+					version(t, url)
+				}
+				return scanner.Result{Verdict: "CLEAN", Bytes: n}, err
+			}
+		})
+		if status, body := scan(t, url); status != c.want {
+			t.Errorf("%+v: %d %s", c, status, body)
+		}
+	}
+}
+
+// The reason can be a full disk, and the scan that runs meanwhile can have met it too.
+func TestAFailureDuringAScan(t *testing.T) {
+	for _, fails := range []string{"a test", "another scan"} {
+		f := &fake{reloads: &atomic.Int64{}}
+		url := serve(t, f, func(l *limits) { l.again = 0 })
+		version(t, url)
+		started, end := make(chan struct{}), make(chan struct{})
+		var n atomic.Int64
+		full := errors.New("no space left on device")
+		f.set(func() {
+			f.scan = func(_ context.Context, file io.Reader) (scanner.Result, error) {
+				size, err := io.Copy(io.Discard, file)
+				if n.Add(1) > 1 {
+					return scanner.Result{}, full
+				}
+				close(started)
+				<-end
+				return scanner.Result{Verdict: "CLEAN", Bytes: size}, err
+			}
+		})
+		long := make(chan int)
+		go func() { status, _ := scan(t, url); long <- status }()
+		<-started
+		if fails == "a test" {
+			f.set(func() { f.check = func(context.Context) error { return full } })
+			if status, _ := version(t, url); status != 503 {
+				t.Errorf("the version after a failed test: %d", status)
+			}
+		} else if status, _ := scan(t, url); status != 500 {
+			t.Errorf("the other scan: %d", status)
+		}
+		close(end)
+		if status := <-long; status != 503 {
+			t.Errorf("%s fails during a scan: %d", fails, status)
+		}
+	}
+}

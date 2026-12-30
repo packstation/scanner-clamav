@@ -49,6 +49,7 @@ type Service struct {
 	failure   error // of the last test
 	nextTest  time.Time
 	loads     atomic.Int64 // the value of reloads then. A scan reads it without its turn.
+	doubts    atomic.Int64 // failed tests, and scans that failed because of ClamAV
 	testAgain atomic.Bool  // a scan has failed, for example because the disk is full. Then ClamAV can call an archive clean that it could not unpack.
 }
 
@@ -131,6 +132,7 @@ func (s *Service) look(ctx context.Context) (scanner.Version, error) {
 	}
 	start := time.Now()
 	if s.failure = test(ctx); s.failure != nil {
+		s.doubts.Add(1)
 		s.tested, s.nextTest = "", time.Now().Add(s.limits.pause)
 		log.Printf("ClamAV %s fails its test, so it gets no files: %v", versions, s.failure)
 		return v, s.failure
@@ -168,9 +170,11 @@ func (s *Service) scan(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusLengthRequired, "Content-Length is missing")
 		return
 	}
+	doubts := s.doubts.Load() // before the test
 	waiting, cancel := context.WithTimeout(r.Context(), s.limits.answer)
 	_, err := s.ready(waiting)
 	cancel()
+	loads := s.loads.Load() // these signatures are tested
 	if err != nil {
 		err = &scanner.ConnectionError{Err: err}
 	}
@@ -182,10 +186,17 @@ func (s *Service) scan(w http.ResponseWriter, r *http.Request) {
 	// ClamAV can have loaded other signatures just before the scan, and they are not tested yet. While it waits for another
 	// scan to load them, it does not even say its version. So it is asked only if it has loaded some, or if this program cannot
 	// see that. Then look has a limit, and a long one: it also loads them after a scan, and that must not cost the result.
-	if err == nil && (s.Reloads == nil || s.reloads() != s.loads.Load()) {
-		if _, changed := s.ready(r.Context()); changed != nil {
+	if err == nil && (s.Reloads == nil || s.reloads() != loads) {
+		_, changed := s.ready(r.Context())
+		if changed == nil && s.Reloads != nil && s.reloads() != loads+1 { // the scan can have used signatures between the two that were tested
+			changed = errors.New("ClamAV has loaded signatures more than once")
+		}
+		if changed != nil {
 			err = &scanner.ConnectionError{Err: fmt.Errorf("the scan does not count: %w", changed)}
 		}
+	}
+	if err == nil && s.doubts.Load() != doubts { // the reason can be gone again, but this scan can have met it
+		err = &scanner.ConnectionError{Err: errors.New("the scan does not count: ClamAV has failed meanwhile")}
 	}
 	// The worker reads the response only after it has sent all of the file.
 	if _, lost := io.Copy(io.Discard, r.Body); lost != nil || r.Context().Err() != nil {
@@ -215,7 +226,8 @@ func (s *Service) failed(ctx context.Context, err error) {
 	var input *scanner.InputError
 	var slow *scanner.TimeError
 	if err != nil && ctx.Err() == nil && !errors.As(err, &input) && !errors.As(err, &slow) {
-		s.testAgain.Store(true)
+		s.testAgain.Store(true) // before the count, so that a scan that starts now sees the new count only together with it
+		s.doubts.Add(1)
 	}
 }
 
