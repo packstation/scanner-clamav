@@ -60,16 +60,20 @@ func TestInstall(t *testing.T) {
 	if err := install(dir); err != nil || link() != now || !exists("fedcba9876543210") {
 		t.Errorf("a second install: %v", err)
 	}
-	if err := os.Remove(filepath.Join(dir, "current")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, now, "clamav.sh"), []byte("ha"), 0o600); err != nil { // #nosec G703 -- a test
-		t.Fatal(err)
-	}
-	if err := install(dir); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "current", "clamav.sh")); len(b) < 100 {
-		t.Errorf("after an install that was stopped, clamav.sh is %q", b)
+	for _, damage := range []string{"an install that was stopped", "a damaged file"} {
+		if damage == "an install that was stopped" {
+			if err := os.Remove(filepath.Join(dir, "current")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, now, "clamav.sh"), []byte("ha"), 0o600); err != nil { // #nosec G703 -- a test
+			t.Fatal(err)
+		}
+		if err := install(dir); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, "current", "clamav.sh")); len(b) < 100 {
+			t.Errorf("after %s, clamav.sh is %q", damage, b)
+		}
 	}
 }

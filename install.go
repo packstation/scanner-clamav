@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -49,7 +50,7 @@ func install(dir string) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if before == name {
+	if before == name && complete(root, name, content) {
 		log.Printf("%s has this version already", dir) // #nosec G706 -- the command line of this program
 		return nil
 	}
@@ -82,6 +83,16 @@ func install(dir string) error {
 	}
 	log.Printf("scanner-clamav %s is in %s", Version, filepath.Join(dir, name)) // #nosec G706 -- the command line of this program
 	return nil
+}
+
+// complete tells if the disk has all files as they were written.
+func complete(root *os.Root, name string, content map[string][]byte) bool {
+	for file, want := range content {
+		if got, err := root.ReadFile(filepath.Join(name, file)); err != nil || !bytes.Equal(got, want) {
+			return false
+		}
+	}
+	return true
 }
 
 // write returns when the file is on the disk: after a power failure, "current" must not point to half a program.
