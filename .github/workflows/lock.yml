@@ -1,0 +1,23 @@
+name: Lock pull requests
+
+# Only people with write access can comment on a pull request from a branch of this repository. A pull request from a fork
+# stays open, so that its author can answer. Issues are not locked.
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  lock:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # lock the conversation
+    steps:
+      - run: gh api --method PUT "repos/$REPOSITORY/issues/$NUMBER/lock"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}

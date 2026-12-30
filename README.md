@@ -20,7 +20,7 @@ It also contains what ClamAV needs so that `CLEAN` means that the whole file was
 
 ## Run it
 
-The image of this repository doesn't contain ClamAV. It copies the service to a volume, and the official ClamAV image runs it from there. You can use an own ClamAV image, but only the one in [clamav/Containerfile](clamav/Containerfile) is tested.
+The image of this repository doesn't contain ClamAV. It copies the service to a volume, and the official ClamAV image runs it from there. You can use your own ClamAV image, but only the one in [clamav/Containerfile](clamav/Containerfile) is tested.
 
 There is no released image yet. These steps build it and start it for a test on your computer. You need Podman and 6 GB of free memory. For Docker, replace `podman` with `docker`.
 
