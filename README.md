@@ -66,7 +66,7 @@ Environment variables of the ClamAV container:
 
 | Variable | Default | Description |
 |---|---|---|
-| `PARALLEL` | `1` | Number of files to scan at the same time. Use the same value as `worker.parallel` of the worker. |
+| `PARALLEL` | `1` | Number of files to scan at the same time. The Packstation setups for Compose, Podman and Kubernetes set it for you. If you run the scanner on its own, use the same value as `worker.parallel` of the worker. |
 | `MAX_SCAN_TIME` | `1200000` | Time limit for a scan in milliseconds. If you increase it, keep `jobs.maxScanTime` of Packstation more than twice as long. |
 | `TMPDIR` | `/tmp` | Directory for unpacked files. Set it to the volume `/var/log/clamav`, as in the example. |
 | `PORT` | `8000` | Port of the service |
