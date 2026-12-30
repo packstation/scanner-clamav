@@ -9,7 +9,7 @@ ClamAV reports these files as clean without checking their content. The rules in
 | Compressed files | zstd, LZ4, lzop, lzip, `.lzma`, `.Z`, bzip2 files with several parts, for example from `pbzip2`, or with an empty one |
 | ZIP | ZIP files with LZMA, PPMd, XZ or zstd, ZIP64 files, streamed ZIP files behind other data, and ZIP files whose entries and directory do not match |
 | tar | Tar files in the old v7 format, and all that ClamAV reads differently from other programs: with sizes in extended headers, in binary or from 2 GB, sparse files, extended headers above 1024 bytes, and entry types that ClamAV skips |
-| Disks | SquashFS, ext, FAT, NTFS, XFS and Btrfs file systems, and qcow2, VMDK, VHD, VHDX and VDI images |
+| Disks | SquashFS, ext, FAT, NTFS, XFS and Btrfs file systems, qcow2, VMDK, VHD, VHDX and VDI images, and all disks with a GUID partition table (GPT) |
 
 ## Files that are still `CLEAN`
 
@@ -24,7 +24,7 @@ In HTML and script files above 500 MB, ClamAV doesn't detect obfuscated code.
 
 ## Normal files that are `UNKNOWN`
 
-- Bootable ISO images. They contain a FAT or SquashFS image.
+- Bootable ISO images. They contain a FAT or SquashFS image, and many also have a GPT.
 - Self-extracting programs that contain one of these formats.
 - ZIP files that a program wrote with ZIP64 sizes although they are small, for example `.npz` files from NumPy.
 - Tar files with sparse files, very long names or many extended attributes.
