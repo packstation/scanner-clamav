@@ -12,6 +12,8 @@ updates:
 
   - package-ecosystem: docker
     directory: /clamav # the image of ClamAV that the tests use
+    # No cooldown: ClamAV reads files from people you may not trust, so a security fix must not wait. Dependabot has no security
+    # updates for images, which would skip the cooldown.
     schedule:
       interval: weekly
 
