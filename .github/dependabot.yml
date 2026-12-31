@@ -2,6 +2,7 @@ version: 2
 updates:
   - package-ecosystem: docker
     directory: /
+    commit-message: {prefix: fix, include: scope} # a new base image or a new Go leads to a release
     cooldown:
       default-days: 7 # let a bad release get yanked before we take it
     schedule:
@@ -12,6 +13,7 @@ updates:
 
   - package-ecosystem: docker
     directory: /clamav # the image of ClamAV that the tests use
+    commit-message: {prefix: fix, include: scope} # Packstation only uses a ClamAV that a release was tested with
     # No cooldown: ClamAV reads files from people you may not trust, so a security fix must not wait. Dependabot has no security
     # updates for images, which would skip the cooldown.
     schedule:
@@ -19,6 +21,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    commit-message: {prefix: ci, include: scope}
     cooldown:
       default-days: 7 # let a bad release get yanked before we take it
     schedule:
@@ -29,6 +32,7 @@ updates:
 
   - package-ecosystem: pip
     directory: /test
+    commit-message: {prefix: chore, include: scope}
     cooldown:
       default-days: 7 # let a bad release get yanked before we take it
     schedule:
@@ -36,3 +40,18 @@ updates:
     groups:
       check:
         patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /.github/release
+    commit-message: {prefix: chore, include: scope}
+    cooldown:
+      default-days: 7 # let a bad release get yanked before we take it
+    schedule:
+      interval: monthly
+    groups:
+      release:
+        patterns: ["*"]
+    ignore:
+      # Needs Node.js 26, and no longer finds every breaking change that the current version finds.
+      - dependency-name: "@semantic-release/commit-analyzer"
+        update-types: ["version-update:semver-major"]

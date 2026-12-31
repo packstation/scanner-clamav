@@ -1,0 +1,92 @@
+name: Release
+
+# Every push to main runs the tests. If the commits since the last release have a feature or a fix, this publishes the next
+# version. If a job fails, use "Re-run failed jobs".
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One release at a time. If several wait, only the newest one stays, and it has the commits of the others.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  # Runs npm: the commit analyzer, from .github/release/package-lock.json. It has no write permission, and runs no action
+  # after npm. .github/release is a copy from the Packstation repository.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .github/release
+      - id: next
+        run: node .github/release/next.mjs
+
+  image:
+    needs: [test, version]
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the commit
+      packages: write # push the image to ghcr.io
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Runs privileged in this job: pinned by digest. Containerfile compiles for both platforms on this one, so no
+      # emulator is needed.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=docker.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: scripts/release.sh check
+      - id: push
+        run: scripts/release.sh push
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/packstation/scanner-clamav
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - run: scripts/release.sh tag
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+
+  # Last, because the tag of a release can't be moved or deleted.
+  release:
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # tag and release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes

@@ -1,6 +1,6 @@
 # Packstation ClamAV scanner
 
-[![Test](https://github.com/packstation/scanner-clamav/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/packstation/scanner-clamav/actions/workflows/test.yml?query=branch%3Amain)
+[![Test](https://github.com/packstation/scanner-clamav/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/packstation/scanner-clamav/actions/workflows/release.yml?query=branch%3Amain)
 [![License](https://img.shields.io/github/license/packstation/scanner-clamav)](LICENSE)
 
 Scans files for [Packstation](https://github.com/packstation/packstation) with [ClamAV](https://www.clamav.net). A Packstation worker sends files to this service over HTTP, and the service scans them with `clamd`.
@@ -22,13 +22,14 @@ It also contains what ClamAV needs so that `CLEAN` means that the whole file was
 
 The image of this repository doesn't contain ClamAV. It copies the service to a volume, and the official ClamAV image runs it from there. You can use your own ClamAV image, but only the one in [clamav/Containerfile](clamav/Containerfile) is tested.
 
-There is no released image yet. These steps build it and start it for a test on your computer. You need Podman and 6 GB of free memory. For Docker, replace `podman` with `docker`.
+The image is `ghcr.io/packstation/scanner-clamav`, for amd64 and arm64. Its tag is the version of the [release](https://github.com/packstation/scanner-clamav/releases), for example `0.1.0`.
 
-1. **Build the image and copy the service to a volume:**
+These steps start it for a test on your computer. You need a copy of this repository, Podman and 6 GB of free memory. For Docker, replace `podman` with `docker`.
+
+1. **Copy the service to a volume.** Replace `0.1.0` with the newest version:
 
     ```bash
-    podman build -t scanner-clamav -f Containerfile .
-    podman run --rm -v scanner:/scanner scanner-clamav
+    podman run --rm -v scanner:/scanner ghcr.io/packstation/scanner-clamav:0.1.0
     ```
 
 2. **Start the updates of the signatures:**
@@ -58,7 +59,18 @@ There is no released image yet. These steps build it and start it for a test on 
 > [!WARNING]
 > The service has no password and no TLS. In production, run it in a private network that only the worker can reach. ClamAV itself needs no internet access, only the updates do.
 
-To update the service, build the new image, repeat step 1 and restart both containers. A running container keeps its old version until then.
+To update the service, repeat step 1 with the new version and restart both containers. A running container keeps its old version until then.
+
+### Check the image
+
+Every image has an attestation: a signed record of the commit and the workflow that built it. To check it, you need the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify oci://ghcr.io/packstation/scanner-clamav:0.1.0 --repo packstation/scanner-clamav \
+  --signer-workflow packstation/scanner-clamav/.github/workflows/release.yml
+```
+
+The command also shows the digest. To run exactly the image that you checked, use `ghcr.io/packstation/scanner-clamav@sha256:...`.
 
 ## Settings
 
@@ -134,12 +146,26 @@ python3 -m venv .venv
 .venv/bin/pip install -r test/requirements.txt
 
 go test ./...
+test/release.sh                                   # the image and the script of a release, needs Docker
 test/formats.sh                                   # all kinds of archives, with a real ClamAV
 test/signatures.sh                                # updates in a closed network, through a mirror and a proxy
 PYTHON=.venv/bin/python test/container.sh         # start, crash, update and stop
 ```
 
 `test/container.sh` also runs with `ENGINE=docker`.
+
+To test a change with the steps in [Run it](#run-it), build the image with `podman build -t scanner-clamav -f Containerfile .` and use `scanner-clamav` in step 1.
+
+## Releases
+
+Every push to `main` that passes the tests publishes a new version if its commits have a feature or a fix. The [commit messages](https://www.conventionalcommits.org) decide the version:
+
+| Message | Version |
+|---|---|
+| `fix: ...`, `perf: ...` | `0.1.0` to `0.1.1` |
+| `feat: ...` | `0.1.0` to `0.2.0` |
+| `feat!: ...` or `BREAKING CHANGE: ...` | `0.1.0` to `0.2.0`, and from `1.0.0` on to the next major version |
+| `docs`, `test`, `ci`, `chore`, `build`, `refactor`, `style` | No release |
 
 `api/scanner.yaml` is a copy from the Packstation repository, and `api/ref` contains the commit. Don't edit it here. To update it, run `api/update.sh COMMIT`.
 
