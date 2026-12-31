@@ -4,11 +4,13 @@ info:
   version: 0.0.0-dev # the files of a release have its version, see docs/api.md
   license: {name: Apache License 2.0, identifier: Apache-2.0}
   description: |
-    Implement these two requests to scan files with your own scanner. `packstation worker` sends them, your service responds. See `docs/custom-scanners.md`.
+    Implement `GET /v1/version` and `POST /v1/scan` to scan files with your own scanner. `GET /v1/tests` is only for scanners that don't report the EICAR test file, or that look for more than malware. `packstation worker` sends the requests, your service responds. See `docs/custom-scanners.md`.
 
     The service needs no TLS, no certificate and no password. Run it in a private network that only the worker can reach.
 
-    **Growth.** A scanner that follows `v1` keeps working with later versions of Packstation. `v1` only gets optional fields and new values, for example other types of findings. The worker rejects a response with a field or a value that it doesn't know, so update the worker before you use a new one. An incompatible change becomes `v2`, and workers support both for at least one minor version.
+    **Growth.** A scanner that follows `v1` keeps working with later versions of Packstation. `v1` only gets optional fields and new values, for example another verdict. The worker rejects a response with a field or a value that it doesn't know, so update the worker before you use a new one. An incompatible change becomes `v2`, and workers support both for at least one minor version.
+
+    **Other addresses.** Respond with `404` to every address that is not in this file, not with `400` or `405`. A later version of the worker can ask for something new, and only `404` tells it that your scanner doesn't have it. The worker tests this.
 
     **`null`** in an optional field is the same as leaving it out.
 servers:
@@ -19,7 +21,7 @@ paths:
       operationId: getVersion
       summary: Get the version of the scanner
       description: |
-        The worker calls this before each scan, and every few seconds while there is nothing to scan. Respond from memory. If the worker scans several files at the same time, it also calls this during a scan.
+        The worker calls this before each scan, and every few seconds while there is nothing to scan. Respond quickly, if possible from memory. The worker waits up to 2 minutes. If the worker scans several files at the same time, it also calls this during a scan.
 
         When `engine_version` or `signature_version` changes, the worker tests the scanner again before the next file. So change them only when the engine or the signatures change.
       responses:
@@ -29,6 +31,22 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Version"}
         "503": {$ref: "#/components/responses/NotReady"}
+        default: {$ref: "#/components/responses/Failed"}
+  /v1/tests:
+    get:
+      operationId: getTests
+      summary: Get the test files of the scanner
+      description: |
+        Optional. The worker tests the scanner with these files instead of the EICAR test file, and the scanner gets no other files until each of them has the right result. The worker calls this before each test and waits up to 1 minute. The response can have up to 1 MiB, so about 750 KB of files.
+
+        Respond with `404` only if the scanner has no test files: then the worker uses the EICAR test file. If the test files can't be loaded, respond with `500`.
+      responses:
+        "200":
+          description: The test files
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Tests"}
+        "404": {description: "The scanner has no test files. The worker uses the EICAR test file."}
         default: {$ref: "#/components/responses/Failed"}
   /v1/scan:
     post:
@@ -54,7 +72,9 @@ paths:
               examples:
                 clean: {value: {verdict: CLEAN, bytes: 48213}}
                 malware: {value: {verdict: MALICIOUS, bytes: 48213, findings: [{type: malware, name: Example.Trojan}]}}
+                other: {value: {verdict: SUSPICIOUS, bytes: 48213, findings: [{type: export-control, name: Project list}]}}
                 encrypted: {value: {verdict: UNKNOWN, bytes: 48213, coverage_gaps: [Encrypted content]}}
+                unsupported: {value: {verdict: UNSUPPORTED, bytes: 48213, coverage_gaps: [Windows installer]}}
         "503": {$ref: "#/components/responses/NotReady"}
         "504": {$ref: "#/components/responses/TimeLimit"}
         default: {$ref: "#/components/responses/Failed"}
@@ -74,7 +94,26 @@ components:
       properties:
         engine_version: {type: string, minLength: 1, maxLength: 100, examples: ["4.2"]}
         signature_version: {type: string, maxLength: 100, description: Version of the signatures or rules}
-        signature_time: {type: string, format: date-time, description: "When the signatures or rules were made. Without it, the scanner only gets files if `scanners.maxSignatureAge` in the policy is `ignore`."}
+        signature_time: {type: string, format: date-time, description: "When the signatures or rules were made. Without it, the scanner only gets files if its `maxSignatureAge` in the policy is `any`."}
+    Tests:
+      type: object
+      required: [tests]
+      additionalProperties: false
+      properties:
+        tests:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: At least one file must be `SUSPICIOUS` or `MALICIOUS`.
+          items: {$ref: "#/components/schemas/Test"}
+    Test:
+      type: object
+      required: [name, content, verdict]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, description: "Shown in the log of the worker if the test fails. The worker keeps the first 100 characters.", examples: [card-number]}
+        content: {type: string, contentEncoding: base64, description: The file. The worker never writes it to a log.}
+        verdict: {type: string, enum: [CLEAN, MALICIOUS, SUSPICIOUS, UNKNOWN, UNSUPPORTED], description: The verdict that the scanner must give}
     Result:
       type: object
       required: [verdict, bytes]
@@ -82,14 +121,13 @@ components:
       properties:
         verdict:
           type: string
-          enum: [CLEAN, MALICIOUS, SUSPICIOUS, UNKNOWN]
+          enum: [CLEAN, MALICIOUS, SUSPICIOUS, UNKNOWN, UNSUPPORTED]
           description: |
-            The verdict is only about malware.
-
-            - `CLEAN`: the scanner looked at all of the file and found nothing. Not allowed together with a `malware` finding or with `coverage_gaps`.
-            - `MALICIOUS`: malware. The file is rejected, and this is final. If the same content is uploaded again and a scan calls it clean, no rule releases it: a person decides. Needs a `malware` finding, and may have coverage gaps.
-            - `SUSPICIOUS`: the scanner isn't sure. The policy decides. Needs a `malware` finding, and may have coverage gaps: then the file also counts as `UNKNOWN`, and the stricter setting of the policy applies.
-            - `UNKNOWN`: the scanner did not look at all of the file, for example because it is encrypted. Needs a coverage gap. Not allowed together with a `malware` finding: such a file is `SUSPICIOUS` or `MALICIOUS` with a coverage gap.
+            - `CLEAN`: the scanner looked at all of the file and found nothing. Not allowed together with findings or coverage gaps.
+            - `MALICIOUS`: malware, and nothing else. The file is rejected and deleted, and this is final. If the same content is uploaded again and a scan calls it clean, no rule releases it: a person decides. Needs a finding of the type `malware`, and may have others and coverage gaps.
+            - `SUSPICIOUS`: the scanner found something that somebody has to look at, for example possible malware or a confidential document. The policy decides. Needs a finding of any type, and may have coverage gaps: then the file also counts as `UNKNOWN`, and the stricter setting of the policy applies.
+            - `UNKNOWN`: the scanner did not look at all of the file, for example because it is encrypted, damaged, too large, or an archive that the scanner can't open. Needs a coverage gap. Not allowed together with findings: such a file is `SUSPICIOUS` or `MALICIOUS` with a coverage gap.
+            - `UNSUPPORTED`: the scanner recognized the format, and does not check files of this format. Needs a coverage gap that names the format. Not allowed together with findings. Never use it for archives, encrypted or damaged files, or anything unexpected: these are `UNKNOWN`.
         bytes: {type: integer, format: int64, minimum: 0, description: "How many bytes of the file you passed to the scan engine. Count them, and don't copy `Content-Length`. If the engine has a size limit, respond with `UNKNOWN` and a coverage gap for larger files. Less than `Content-Length` is only allowed with `MALICIOUS` or a coverage gap, and more is never allowed."}
         findings:
           type: array
@@ -106,6 +144,7 @@ components:
       properties:
         type:
           type: string
-          enum: [malware]
-          description: What the finding is about
-        name: {type: string, minLength: 1, description: "The name that the scanner gives to it. The worker keeps the first 200 characters.", examples: [Example.Trojan]}
+          minLength: 1
+          description: "What the finding is about: `malware`, or a short name that you choose. People see it next to `name`, and it is in the audit trail. It doesn't change what happens to the file. The worker keeps the first 50 characters."
+          examples: [malware, export-control]
+        name: {type: string, minLength: 1, description: "The name that the scanner gives to it. It stays in the audit trail, so never put a value here that you found, such as a password. The worker keeps the first 200 characters.", examples: [Example.Trojan]}
