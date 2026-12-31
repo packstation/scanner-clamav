@@ -1,7 +1,7 @@
 #!/bin/sh
-# Copies the contract from https://github.com/packstation/packstation. The file ref contains the commit that it is from.
-#   api/update.sh COMMIT            copies it
-#   api/update.sh --check           fails if scanner.yaml is not the one of that commit
+# Copies the contract from https://github.com/packstation/packstation. The file ref names the release that it is from.
+#   api/update.sh TAG               copies it, for example from v0.1.0
+#   api/update.sh --check           fails if scanner.yaml is not the one of that release
 #   api/update.sh --check main      fails if main has a newer one
 set -eu
 cd "$(dirname "$0")"
