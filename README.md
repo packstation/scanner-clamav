@@ -167,7 +167,7 @@ Every push to `main` that passes the tests publishes a new version if its commit
 | `feat!: ...` or `BREAKING CHANGE: ...` | `0.1.0` to `0.2.0`, and from `1.0.0` on to the next major version |
 | `docs`, `test`, `ci`, `chore`, `build`, `refactor`, `style` | No release |
 
-`api/scanner.yaml` is a copy from the Packstation repository, and `api/ref` names the release that it is from. Don't edit it here. To update it, run `api/update.sh` with the tag of a release, for example `v0.1.0`.
+`api/scanner.yaml` is a copy from the Packstation repository, and `api/ref` names the release that it is from. Don't edit it here. To update it, run `api/update.sh` with the tag of a release, for example `v0.1.0`. A weekly test fails if the latest release of Packstation has another one.
 
 ## License
 

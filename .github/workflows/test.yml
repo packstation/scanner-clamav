@@ -24,9 +24,9 @@ jobs:
         with:
           persist-credentials: false
       - run: api/update.sh --check
-      - name: Compare it with main of Packstation
+      - name: Compare it with the latest release of Packstation
         if: github.event_name == 'schedule'
-        run: api/update.sh --check main
+        run: api/update.sh --check latest
 
   go:
     runs-on: ubuntu-latest
